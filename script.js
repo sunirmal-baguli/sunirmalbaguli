@@ -7,7 +7,6 @@
     const SUPABASE_URL = "https://clhsslhcwzbajdowomyk.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_3DPmeRJmF5o-DjkAhWnzHA_17rtderG";
 
-    const ALLOWED_ADMIN_EMAIL = "bagulisunirmal@gmail.com";
     const STORAGE_BUCKET = "portfolio-media";
     const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB per file
 
@@ -1024,6 +1023,7 @@
         const doneBtn = document.getElementById("auth-done-btn");
 
         let activeFactorId = null;
+        let pendingEmail = "";
         let inStep2 = false;
 
         function setStep(step) {
@@ -1053,15 +1053,16 @@
             otpInputsContainer.classList.add("is-shaking");
         }
 
-        function updateHeaderSession(email) {
-            const isValid = Boolean(email && email.toLowerCase() === ALLOWED_ADMIN_EMAIL);
-            setAdminState(isValid);
+        function updateHeaderSession(isValidAdmin, email = "") {
+            setAdminState(isValidAdmin);
 
-            if (isValid) {
+            if (isValidAdmin) {
                 openBtn.hidden = true;
                 userPill.hidden = false;
                 userEmailBadge.textContent = "Admin (2FA)";
-                userEmailBadge.title = email;
+                if (email) {
+                    userEmailBadge.title = email;
+                }
             } else {
                 openBtn.hidden = false;
                 userPill.hidden = true;
@@ -1085,6 +1086,7 @@
 
             mfaSetupBox.hidden = true;
             activeFactorId = null;
+            pendingEmail = "";
             resetOtpInputs(true);
             setStep(1);
 
@@ -1103,6 +1105,7 @@
             modal.hidden = true;
             inStep2 = false;
             activeFactorId = null;
+            pendingEmail = "";
             syncBodyScrollLock();
 
             if (shouldDropHalfAuth) {
@@ -1144,7 +1147,7 @@
             }
         });
 
-        // STEP 1: Verify Email + Password on Supabase Server
+        // STEP 1: Verify Email + Password on Supabase Server (No email hardcoded in JS)
         loginForm?.addEventListener("submit", async (event) => {
             event.preventDefault();
             if (!sb) {
@@ -1167,10 +1170,6 @@
                 emailError.textContent = "Please enter a valid email address.";
                 emailInput.classList.add("is-invalid");
                 isValid = false;
-            } else if (email !== ALLOWED_ADMIN_EMAIL) {
-                emailError.textContent = "Access denied. Only the authorized admin email is supported.";
-                emailInput.classList.add("is-invalid");
-                isValid = false;
             }
 
             if (!password) {
@@ -1187,6 +1186,8 @@
                 if (signInErr) {
                     throw new Error("Invalid admin email or password.");
                 }
+
+                pendingEmail = email;
 
                 const { data: factorsData, error: listErr } = await sb.auth.mfa.listFactors();
                 if (listErr) throw listErr;
@@ -1248,6 +1249,7 @@
         otpBackBtn?.addEventListener("click", async () => {
             if (sb) await sb.auth.signOut();
             activeFactorId = null;
+            pendingEmail = "";
             mfaSetupBox.hidden = true;
             resetOtpInputs(true);
             setStep(1);
@@ -1294,7 +1296,7 @@
             });
         });
 
-        // STEP 2: Verify 6-Digit 2FA Code on Supabase Server (Upgrades JWT to AAL2)
+        // STEP 2: Verify 6-Digit 2FA Code + Confirm Admin on Server
         otpForm?.addEventListener("submit", async (event) => {
             event.preventDefault();
             if (!sb || !activeFactorId) return;
@@ -1325,8 +1327,15 @@
                     throw new Error("Incorrect or expired 2FA code. Please try again.");
                 }
 
-                updateHeaderSession(ALLOWED_ADMIN_EMAIL);
-                successEmailEl.textContent = ALLOWED_ADMIN_EMAIL;
+                // Server-side verification via Supabase RPC (no email exposed in client code)
+                const { data: isAdmin, error: adminErr } = await sb.rpc("is_verified_admin");
+                if (adminErr || !isAdmin) {
+                    await sb.auth.signOut();
+                    throw new Error("Access denied. Unauthorized account.");
+                }
+
+                updateHeaderSession(true, pendingEmail);
+                successEmailEl.textContent = pendingEmail;
                 mfaSetupBox.hidden = true;
                 setStep(3);
                 showToast("Admin 2FA verified! Cloud editing enabled.", "success");
@@ -1342,24 +1351,25 @@
         // Admin Logout
         logoutBtn?.addEventListener("click", async () => {
             if (sb) await sb.auth.signOut();
-            updateHeaderSession(null);
+            updateHeaderSession(false);
             showToast("Admin logged out securely.");
         });
 
-        // Restore ONLY Fully Verified (AAL2) Admin Session on Page Load
+        // Restore ONLY Server-Verified (AAL2) Admin Session on Page Load
         if (sb) {
             const { data: sessionData } = await sb.auth.getSession();
             const user = sessionData?.session?.user;
-            if (user && user.email?.toLowerCase() === ALLOWED_ADMIN_EMAIL) {
+            if (user) {
                 const { data: aalData } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
-                if (aalData?.currentLevel === "aal2") {
-                    updateHeaderSession(user.email);
+                const { data: isAdmin } = await sb.rpc("is_verified_admin");
+                if (aalData?.currentLevel === "aal2" && isAdmin) {
+                    updateHeaderSession(true, user.email || "");
                 } else {
                     await sb.auth.signOut();
-                    updateHeaderSession(null);
+                    updateHeaderSession(false);
                 }
             } else {
-                updateHeaderSession(null);
+                updateHeaderSession(false);
             }
         }
     }
